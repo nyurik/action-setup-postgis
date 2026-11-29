@@ -53,7 +53,7 @@ runs:
         database: "${{ inputs.database }}"
         port: "${{ inputs.port }}"
         postgres-version: "${{ inputs.postgres-version }}"
-        
+
     - name: Install PostGIS (Linux)
       if: runner.os == 'Linux'
       run: |
@@ -61,7 +61,7 @@ runs:
         PG_VERSION=$(postgres --version | awk '{print $3}' | cut -d. -f1)
         [[ "$PG_VERSION" =~ ^[0-9]+$ ]] || (echo "Failed to detect Postgres major version" && exit 1)
         echo "Detected PostgreSQL major version: $PG_VERSION"
-        
+
         # Install PostGIS
         REPO_URL="https://apt.postgresql.org/pub/repos/apt/"
         wget -qO - https://www.postgresql.org/media/keys/ACCC4CF8.asc | gpg --dearmor | sudo tee /usr/share/keyrings/postgresql.gpg >/dev/null
@@ -74,7 +74,7 @@ runs:
       if: runner.os == 'macOS'
       shell: bash
       run: brew install postgis
-        
+
     - name: Detect PostgreSQL Version (Windows)
       if: runner.os == 'Windows'
       id: pg-version
@@ -103,7 +103,7 @@ runs:
       shell: pwsh
       run: |
         $PG_VERSION = '${{ steps.pg-version.outputs.version }}'
-        
+
         if ("${{ inputs.postgis_version }}" -ne "") {
           $pgis_bundle = "postgis-bundle-pg$PG_VERSION-${{ inputs.postgis_version }}x64"
         } else {
@@ -189,15 +189,15 @@ runs:
           Write-Error "Could not find PostGIS files in ${{ inputs.cached-dir }}"
           exit 1
         }
-        
+
         # Set PG_ROOTDIR environment variable
         echo "PG_ROOTDIR=$env:PROGRAMFILES\PostgreSQL\${{ steps.pg-version.outputs.version }}" >> $env:GITHUB_ENV
         $env:PGROOT = "$env:PROGRAMFILES\PostgreSQL\${{ steps.pg-version.outputs.version }}"
-        
+
         # Copy PostGIS files to PostgreSQL directory
         echo "Copying PostGIS files to $env:PGROOT"
         Copy-Item -Path "${{ inputs.cached-dir }}\*" -Destination $env:PGROOT -Force -Recurse -ErrorAction Continue
-        
+
     - name: Enable PostGIS extension
       run: psql -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS postgis;' '${{ steps.pg.outputs.connection-uri }}'
       shell: bash
