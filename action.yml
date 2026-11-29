@@ -167,7 +167,22 @@ runs:
 
         echo "Downloading $env:PGIS_BUNDLE from $pgis_bundle_url"
         $postgis_zip = "postgis.zip"
-        Invoke-WebRequest $pgis_bundle_url -OutFile $postgis_zip -MaximumRetryCount 5 -RetryIntervalSec 15 -ErrorAction Stop
+        # The site drops connections mid-download: each attempt resumes where the last one stopped
+        # (curl's own --retry starts over), and gives up on a stalled transfer.
+        $downloaded = $false
+        for ($attempt = 1; $attempt -le 10 -and !$downloaded; $attempt++) {
+          curl.exe --fail --location --continue-at - --speed-limit 10240 --speed-time 60 --output $postgis_zip $pgis_bundle_url
+          if ($LASTEXITCODE -eq 0) {
+            $downloaded = $true
+          } elseif ($attempt -lt 10) {
+            echo "Attempt ${attempt}: curl exit code $LASTEXITCODE, resuming in 15 s"
+            Start-Sleep -Seconds 15
+          }
+        }
+        if (!$downloaded) {
+          Write-Error "Could not download $pgis_bundle_url"
+          exit 1
+        }
 
         echo "Extracting ${{ inputs.cached-dir }}\$env:PGIS_BUNDLE\*"
         Remove-Item ${{ inputs.cached-dir }} -Recurse -Force -ErrorAction Ignore
