@@ -95,6 +95,8 @@ runs:
         echo "PGDATA directory: $PGDATA"
         echo "PGDATA=$PGDATA" >> $env:GITHUB_ENV
 
+    # Names the bundle without asking download.osgeo.org when the version is pinned,
+    # so that a cached bundle installs even while the site is down.
     - name: Decide Postgis version (Windows)
       if: runner.os == 'Windows'
       id: postgis-ver
@@ -104,37 +106,19 @@ runs:
         
         if ("${{ inputs.postgis_version }}" -ne "") {
           $pgis_bundle = "postgis-bundle-pg$PG_VERSION-${{ inputs.postgis_version }}x64"
-          $pgis_bundle_url_main = "https://download.osgeo.org/postgis/windows/pg$PG_VERSION/$pgis_bundle.zip"
-          $pgis_bundle_url_archive = "https://download.osgeo.org/postgis/windows/pg$PG_VERSION/archive/$pgis_bundle.zip"
-          $pgis_bundle_url = $null
-          $urls = @($pgis_bundle_url_main, $pgis_bundle_url_archive)
-          foreach ($url in $urls) {
-            try {
-              Invoke-WebRequest -Uri $url -Method Head -ErrorAction Stop
-              $pgis_bundle_url = $url
-              break
-            } catch {
-              continue
-            }
-          }
-          if ($pgis_bundle_url -eq $null) {
-            Write-Error "Could not find PostGIS bundle at either $pgis_bundle_url_main or $pgis_bundle_url_archive"
-            exit 1
-          }
         } else {
           $postgis_page = "https://download.osgeo.org/postgis/windows/pg$PG_VERSION"
           echo "Detecting PostGIS version from $postgis_page for PostgreSQL $PG_VERSION"
-          $pgis_bundle = (Invoke-WebRequest -Uri $postgis_page -ErrorAction Stop).Links.Where({$_.href -match "^postgis.*zip$"}).href
+          $pgis_bundle = (Invoke-WebRequest -Uri $postgis_page -MaximumRetryCount 5 -RetryIntervalSec 15 -ErrorAction Stop).Links.Where({$_.href -match "^postgis.*zip$"}).href
           if (!$pgis_bundle) {
             Write-Error "Could not find latest PostGIS version in $postgis_page that would match  ^postgis.*zip$  pattern"
             exit 1
           }
           $pgis_bundle = [IO.Path]::ChangeExtension($pgis_bundle, [NullString]::Value)
-          $pgis_bundle_url = "$postgis_page/$pgis_bundle.zip"
         }
 
+        Add-Content $env:GITHUB_OUTPUT "pg_version=$PG_VERSION"
         Add-Content $env:GITHUB_OUTPUT "pgis_bundle=$pgis_bundle"
-        Add-Content $env:GITHUB_OUTPUT "pgis_bundle_url=$pgis_bundle_url"
 
     - name: Cache Postgis Download (Windows)
       if: runner.os == 'Windows'
@@ -142,19 +126,48 @@ runs:
       id: cache-downloads
       with:
         path: ${{ inputs.cached-dir }}
-        key: ${{ runner.os }}-${{ steps.postgis-ver.outputs.pgis_bundle_url }}
+        key: ${{ runner.os }}-${{ steps.postgis-ver.outputs.pgis_bundle }}
 
+    # download.osgeo.org keeps the current bundles in the version's directory and older ones in
+    # its archive, and sometimes answers 502: retry anything but both answering 404.
     - name: Download Postgis (Windows)
-      if: runner.os == 'Windows' && steps.postgis-ver.outputs.cache-hit != 'true'
+      if: runner.os == 'Windows' && steps.cache-downloads.outputs.cache-hit != 'true'
       shell: pwsh
-      # Download Postgis bundle if not in cache
       env:
+        PG_VERSION: ${{ steps.postgis-ver.outputs.pg_version }}
         PGIS_BUNDLE: ${{ steps.postgis-ver.outputs.pgis_bundle }}
-        PGIS_BUNDLE_URL: ${{ steps.postgis-ver.outputs.pgis_bundle_url }}
       run: |
-        echo "Downloading $env:PGIS_BUNDLE from $env:PGIS_BUNDLE_URL"
+        $urls = @(
+          "https://download.osgeo.org/postgis/windows/pg$env:PG_VERSION/$env:PGIS_BUNDLE.zip",
+          "https://download.osgeo.org/postgis/windows/pg$env:PG_VERSION/archive/$env:PGIS_BUNDLE.zip"
+        )
+        $pgis_bundle_url = $null
+        for ($attempt = 1; $attempt -le 5 -and !$pgis_bundle_url; $attempt++) {
+          $missing = 0
+          foreach ($url in $urls) {
+            try {
+              Invoke-WebRequest -Uri $url -Method Head -ErrorAction Stop | Out-Null
+              $pgis_bundle_url = $url
+              break
+            } catch {
+              if ($_.Exception.Response.StatusCode -eq 404) {
+                $missing++
+              } else {
+                echo "Attempt ${attempt}: $url failed: $($_.Exception.Message)"
+              }
+            }
+          }
+          if ($missing -eq $urls.Count) { break }
+          if (!$pgis_bundle_url -and $attempt -lt 5) { Start-Sleep -Seconds (15 * $attempt) }
+        }
+        if (!$pgis_bundle_url) {
+          Write-Error "Could not find PostGIS bundle at either $($urls -join ' or ')"
+          exit 1
+        }
+
+        echo "Downloading $env:PGIS_BUNDLE from $pgis_bundle_url"
         $postgis_zip = "postgis.zip"
-        Invoke-WebRequest $env:PGIS_BUNDLE_URL -OutFile $postgis_zip -ErrorAction Stop
+        Invoke-WebRequest $pgis_bundle_url -OutFile $postgis_zip -MaximumRetryCount 5 -RetryIntervalSec 15 -ErrorAction Stop
 
         echo "Extracting ${{ inputs.cached-dir }}\$env:PGIS_BUNDLE\*"
         Remove-Item ${{ inputs.cached-dir }} -Recurse -Force -ErrorAction Ignore
